@@ -684,6 +684,41 @@ def test_task_progress_column_speed() -> None:
     assert speed_text.plain == "8.9×10⁶ it/s"
 
 
+def test_progress_from_template() -> None:
+    from rich.progress import ProgressColumnTemplate
+
+    columns = ProgressColumnTemplate.parse("{spinner} {description} {bar} {percentage}")
+    assert len(columns) == 7
+
+    progress = Progress.from_template("{description} {bar} {percentage}")
+    assert len(progress.columns) == 5
+
+
+def test_progress_from_template_with_text() -> None:
+    from rich.progress import ProgressColumnTemplate
+
+    columns = ProgressColumnTemplate.parse("Processing: {description} [{bar}] {percentage}")
+    assert len(columns) == 6
+
+
+def test_smooth_eta_column() -> None:
+    from rich.progress import SmoothETAColumn
+
+    column = SmoothETAColumn()
+    task = Task(1, "test", 100, 20, _get_time=lambda: 1.0)
+    result = column.render(task)
+    assert result.plain != ""
+
+
+def test_smooth_speed_column() -> None:
+    from rich.progress import SmoothSpeedColumn
+
+    column = SmoothSpeedColumn()
+    task = Task(1, "test", 100, 20, _get_time=lambda: 1.0)
+    result = column.render(task)
+    assert "?" in result.plain
+
+
 if __name__ == "__main__":
     _render = render_progress()
     print(_render)

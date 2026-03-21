@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass
 from typing import ClassVar, Iterable, get_args
@@ -522,6 +523,8 @@ class Markdown(JupyterMixin):
             enabled. Defaults to None.
         inline_code_theme: (Optional[str], optional): Pygments theme for inline code
             highlighting, or None for no highlighting. Defaults to None.
+        min_width (int, optional): Minimum width for rendering. Content will be wrapped
+            to fit within available width, but never below this value. Defaults to 20.
     """
 
     elements: ClassVar[dict[str, type[MarkdownElement]]] = {
@@ -554,6 +557,7 @@ class Markdown(JupyterMixin):
         hyperlinks: bool = True,
         inline_code_lexer: str | None = None,
         inline_code_theme: str | None = None,
+        min_width: int = 20,
     ) -> None:
         parser = MarkdownIt().enable("strikethrough").enable("table")
         self.markup = markup
@@ -564,15 +568,101 @@ class Markdown(JupyterMixin):
         self.hyperlinks = hyperlinks
         self.inline_code_lexer = inline_code_lexer
         self.inline_code_theme = inline_code_theme or code_theme
+        self.min_width = max(10, min_width)
+        self._footnotes: dict[str, str] = {}
+        self._footnote_order: list[str] = []
+        self._footnote_ref_count: dict[str, int] = {}
+        self._parse_footnotes()
+
+    def _parse_footnotes(self) -> None:
+        """Parse GitHub-style footnotes from the markdown content.
+
+        Supports:
+        - [^label]: definition (footnote definition)
+        - [^label] (footnote reference in text)
+        """
+        footnote_def_pattern = re.compile(r"^\[\^([^\]]+)\]:\s*(.+)$", re.MULTILINE)
+
+        for match in footnote_def_pattern.finditer(self.markup):
+            label = match.group(1)
+            definition = match.group(2).strip()
+            self._footnotes[label] = definition
+
+    def _get_footnote_index(self, label: str) -> int:
+        """Get the index for a footnote label, creating one if needed.
+
+        Args:
+            label: The footnote label.
+
+        Returns:
+            int: The 1-based index of the footnote.
+        """
+        if label not in self._footnote_order:
+            self._footnote_order.append(label)
+        return self._footnote_order.index(label) + 1
+
+    def _get_effective_width(self, options: ConsoleOptions) -> int:
+        """Get effective width for rendering, ensuring minimum width.
+
+        Args:
+            options: Console options.
+
+        Returns:
+            int: Effective width for rendering.
+        """
+        return max(self.min_width, options.max_width)
+
+    def _render_text_with_footnotes(
+        self, context: MarkdownContext, text: str, console: Console
+    ) -> None:
+        """Render text with footnote references replaced by superscript numbers.
+
+        Args:
+            context: The markdown context.
+            text: The text to render.
+            console: The console instance.
+        """
+        footnote_ref_pattern = re.compile(r"\[\^([^\]]+)\]")
+
+        last_end = 0
+        footnote_ref_style = console.get_style(
+            "markdown.footnote.ref", default="none"
+        )
+
+        for match in footnote_ref_pattern.finditer(text):
+            before_text = text[last_end : match.start()]
+            if before_text:
+                context.on_text(before_text, "text")
+
+            label = match.group(1)
+            if label in self._footnotes:
+                idx = self._get_footnote_index(label)
+                self._footnote_ref_count[label] = (
+                    self._footnote_ref_count.get(label, 0) + 1
+                )
+                ref_text = Text()
+                ref_text.append(f"[{idx}]", style=footnote_ref_style)
+                context.on_text(ref_text, "footnote_ref")
+            else:
+                context.on_text(match.group(0), "text")
+
+            last_end = match.end()
+
+        remaining_text = text[last_end:]
+        if remaining_text:
+            context.on_text(remaining_text, "text")
 
     def _flatten_tokens(self, tokens: Iterable[Token]) -> Iterable[Token]:
         """Flattens the token stream."""
+        footnote_def_pattern = re.compile(r"^\[\^([^\]]+)\]:\s*.+$", re.MULTILINE)
         for token in tokens:
             is_fence = token.type == "fence"
             is_image = token.tag == "img"
             if token.children and not (is_image or is_fence):
                 yield from self._flatten_tokens(token.children)
             else:
+                if token.type == "text" and footnote_def_pattern.match(token.content):
+                    continue
                 yield token
 
     def __rich_console__(
@@ -580,7 +670,8 @@ class Markdown(JupyterMixin):
     ) -> RenderResult:
         """Render markdown to the console."""
         style = console.get_style(self.style, default="none")
-        options = options.update(height=None)
+        effective_width = self._get_effective_width(options)
+        options = options.update(height=None, max_width=effective_width)
         context = MarkdownContext(
             console,
             options,
@@ -602,7 +693,7 @@ class Markdown(JupyterMixin):
             self_closing = token.nesting == 0
 
             if node_type == "text":
-                context.on_text(token.content, node_type)
+                self._render_text_with_footnotes(context, token.content, console)
             elif node_type == "hardbreak":
                 context.on_text("\n", node_type)
             elif node_type == "softbreak":
@@ -639,21 +730,15 @@ class Markdown(JupyterMixin):
                 and node_type != "code_block"
             ):
                 if entering:
-                    # If it's an opening inline token e.g. strong, em, etc.
-                    # Then we move into a style context i.e. push to stack.
                     context.enter_style(f"markdown.{tag}")
                 elif exiting:
-                    # If it's a closing inline style, then we pop the style
-                    # off of the stack, to move out of the context of it...
                     context.leave_style()
                 else:
-                    # If it's a self-closing inline style e.g. `code_inline`
                     context.enter_style(f"markdown.{tag}")
                     if token.content:
                         context.on_text(token.content, node_type)
                     context.leave_style()
             else:
-                # Map the markdown tag -> MarkdownElement renderable
                 element_class = self.elements.get(token.type) or UnknownElement
                 element = element_class.create(self, token)
 
@@ -661,7 +746,7 @@ class Markdown(JupyterMixin):
                     context.stack.push(element)
                     element.on_enter(context)
 
-                if exiting:  # CLOSING tag
+                if exiting:
                     element = context.stack.pop()
 
                     should_render = not context.stack or (
@@ -674,7 +759,7 @@ class Markdown(JupyterMixin):
                             yield _new_line_segment
 
                         yield from console.render(element, context.options)
-                elif self_closing:  # SELF-CLOSING tags (e.g. text, code, image)
+                elif self_closing:
                     context.stack.pop()
                     text = token.content
                     if text is not None:
@@ -693,6 +778,24 @@ class Markdown(JupyterMixin):
                 if exiting or self_closing:
                     element.on_leave(context)
                     new_line = element.new_line
+
+        if self._footnote_order:
+            yield _new_line_segment
+            yield Rule(style=console.get_style("markdown.hr", default="none"))
+            yield _new_line_segment
+            footnote_style = console.get_style("markdown.footnote", default="none")
+            footnote_num_style = console.get_style(
+                "markdown.footnote.number", default="none"
+            )
+            for label in self._footnote_order:
+                if label in self._footnotes:
+                    definition = self._footnotes[label]
+                    idx = self._footnote_order.index(label) + 1
+                    footnote_text = Text()
+                    footnote_text.append(f"[{idx}] ", style=footnote_num_style)
+                    footnote_text.append(definition, style=footnote_style)
+                    yield footnote_text
+                    yield _new_line_segment
 
 
 if __name__ == "__main__":  # pragma: no cover
