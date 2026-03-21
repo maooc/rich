@@ -183,7 +183,6 @@ You can also use the builtin [Handler class](https://rich.readthedocs.io/en/late
 ![Logging](https://github.com/textualize/rich/raw/master/imgs/logging.png)
 
 </details>
-
 <details>
 <summary>Emoji</summary>
 
@@ -195,6 +194,79 @@ To insert an emoji in to console output place the name between two colons. Here'
 ```
 
 Please use this feature wisely.
+
+</details>
+
+<details>
+<summary>Themes</summary>
+
+Rich supports custom themes for styling console output. You can define styles in various formats:
+
+```python
+from rich.theme import Theme
+from rich.console import Console
+
+# Create a theme programmatically
+custom_theme = Theme({
+    "info": "dim cyan",
+    "warning": "magenta",
+    "danger": "bold red"
+})
+
+console = Console(theme=custom_theme)
+console.print("[info]This is an info message[/info]")
+console.print("[warning]This is a warning[/warning]")
+console.print("[danger]This is dangerous![/danger]")
+```
+
+**Import/Export Themes**
+
+Themes can be imported from and exported to JSON or YAML:
+
+```python
+from rich.theme import Theme
+
+# Export theme to JSON
+my_theme = Theme({"success": "bold green", "error": "bold red"})
+json_str = my_theme.to_json()
+
+# Import theme from JSON
+imported_theme = Theme.from_json(json_str)
+
+# Export to YAML
+yaml_str = my_theme.to_yaml()
+
+# Import from YAML file
+theme = Theme.read_yaml("path/to/theme.yaml")
+
+# Import from JSON file
+theme = Theme.read_json("path/to/theme.json")
+```
+
+**Theme Inheritance**
+
+You can extend existing themes to create new ones:
+
+```python
+from rich.theme import Theme
+
+base_theme = Theme({
+    "primary": "blue",
+    "secondary": "cyan"
+})
+
+# Extend base theme with additional styles
+derived_theme = base_theme.extend({
+    "primary": "bold blue",  # Override
+    "accent": "magenta"      # Add new
+})
+
+# Or use base_theme as parent when loading
+from_dict = Theme.from_dict(
+    {"accent": "yellow"},
+    base_theme=base_theme
+)
+```
 
 </details>
 
@@ -274,6 +346,47 @@ The columns may be configured to show any details you want. Built-in columns inc
 ![progress](https://github.com/textualize/rich/raw/master/imgs/downloader.gif)
 
 To try this out yourself, see [examples/downloader.py](https://github.com/textualize/rich/blob/master/examples/downloader.py) which can download multiple URLs simultaneously while displaying progress.
+
+**Template Syntax**
+
+You can also use a simple template string to configure progress columns:
+
+```python
+from rich.progress import Progress
+
+# Create progress with template syntax
+progress = Progress.from_template("{desc} {bar} {percent} {eta}")
+```
+
+Available placeholders:
+- `{desc}` or `{description}` - Task description
+- `{bar}` - Progress bar
+- `{percent}` or `{percentage}` - Percentage completion
+- `{eta}` - Estimated time remaining
+- `{smooth_eta}` - Smoothed ETA (reduces jitter)
+- `{elapsed}` - Time elapsed
+- `{speed}` - Transfer speed
+- `{smooth_speed}` - Smoothed speed (reduces jitter)
+- `{size}` - File size completed
+- `{total}` - Total file size
+- `{download}` - Download progress (size/size total)
+- `{mofn}` - M of N complete
+- `{spinner}` - Spinner animation
+
+**Smooth ETA/Speed Columns**
+
+For tasks with variable processing speeds, use the smoothed columns to reduce jitter in the display:
+
+```python
+from rich.progress import Progress, SmoothETAColumn, SmoothSpeedColumn
+
+progress = Progress(
+    "{task.description}",
+    BarColumn(),
+    SmoothETAColumn(),  # Smoothed time remaining
+    SmoothSpeedColumn(),  # Smoothed speed
+)
+```
 
 </details>
 
@@ -373,6 +486,44 @@ console.print(markdown)
 This will produce output something like the following:
 
 ![markdown](https://github.com/textualize/rich/raw/master/imgs/markdown.png)
+
+**Narrow Terminal Support**
+
+Rich can adapt table rendering for narrow terminals when enabled:
+
+```python
+from rich.console import Console
+from rich.markdown import Markdown
+
+console = Console()
+markdown = Markdown(
+    table_content,
+    wrap_tables=True,      # Enable table wrapping for narrow terminals
+    min_table_width=40     # Minimum width before switching to compact format
+)
+console.print(markdown)
+```
+
+When `wrap_tables=True` and the terminal width is smaller than `min_table_width`, tables are automatically rendered in a compact format that displays each row as key-value pairs.
+
+**GitHub-Style Footnotes**
+
+Rich supports GitHub-style footnotes in Markdown:
+
+```python
+from rich.console import Console
+from rich.markdown import Markdown
+
+console = Console()
+markdown = Markdown("""
+This is a text with a footnote[^1].
+
+[^1]: This is the footnote content.
+""")
+console.print(markdown)
+```
+
+Footnote references are rendered with a dim style, and footnote definitions are displayed at the end of the document.
 
 </details>
 

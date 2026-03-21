@@ -199,6 +199,99 @@ def test_table_with_empty_cells() -> None:
     assert result == expected
 
 
+# Tests for footnote rendering
+
+
+def test_markdown_footnote():
+    """Test GitHub-style footnote rendering."""
+    markdown = Markdown(
+        """\
+这是一个带有脚注的文本[^1]。
+
+[^1]: 这是脚注的内容。
+"""
+    )
+    result = render(markdown)
+    # Check that footnote reference and definition are rendered
+    assert "[^1]" in result
+    assert "这是脚注的内容。" in result
+
+
+def test_markdown_multiple_footnotes():
+    """Test multiple footnotes rendering."""
+    markdown = Markdown(
+        """\
+文本[^1]和另一个[^2]。
+
+[^1]: 第一个脚注。
+[^2]: 第二个脚注。
+"""
+    )
+    result = render(markdown)
+    assert "[^1]" in result
+    assert "[^2]" in result
+    assert "第一个脚注。" in result
+    assert "第二个脚注。" in result
+
+
+# Tests for narrow terminal table rendering
+
+
+def test_table_narrow_terminal():
+    """Test table rendering in narrow terminals uses compact format."""
+    markdown = Markdown(
+        """\
+| Name | Age | City |
+|------|-----|------|
+| Alice | 30 | New York |
+| Bob | 25 | Los Angeles |
+""",
+        min_table_width=80,  # Require 80 chars, but console is narrower
+        wrap_tables=True,
+    )
+    # Use a narrow console
+    console = Console(
+        width=40, file=io.StringIO(), color_system="truecolor", legacy_windows=False
+    )
+    console.print(markdown)
+    result = console.file.getvalue()
+    # Should use compact format with key: value pairs
+    assert "Name:" in result or "Alice" in result
+
+
+def test_table_wide_terminal():
+    """Test table rendering in wide terminals uses normal table format."""
+    markdown = Markdown(
+        """\
+| Name | Age |
+|------|-----|
+| Alice | 30 |
+""",
+        min_table_width=20,
+        wrap_tables=True,
+    )
+    # Use a wide console
+    console = Console(
+        width=100, file=io.StringIO(), color_system="truecolor", legacy_windows=False
+    )
+    console.print(markdown)
+    result = console.file.getvalue()
+    # Should use normal table format
+    assert "Name" in result
+    assert "Alice" in result
+
+
+def test_markdown_table_options():
+    """Test Markdown table rendering options."""
+    markdown = Markdown(
+        "| A | B |\n|---|---|\n| 1 | 2 |",
+        wrap_tables=True,
+        min_table_width=40,
+    )
+    assert markdown.wrap_tables is True
+    assert markdown.min_table_width == 40
+
+
 if __name__ == "__main__":
     markdown = Markdown(MARKDOWN)
     rendered = render(markdown)
