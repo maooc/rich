@@ -817,6 +817,103 @@ class TimeRemainingColumn(ProgressColumn):
         return Text(formatted, style=style)
 
 
+class SmoothTimeRemainingColumn(ProgressColumn):
+    """Renders estimated time remaining with exponential moving average smoothing.
+
+    This column provides a more stable ETA by using exponential moving average
+    on the speed calculations, reducing jitter from short-term speed fluctuations.
+
+    Args:
+        compact (bool, optional): Render MM:SS when time remaining is less than an hour. Defaults to False.
+        elapsed_when_finished (bool, optional): Render time elapsed when the task is finished. Defaults to False.
+        alpha (float, optional): Smoothing factor (0 < alpha <= 1). Lower values = more smoothing.
+            Defaults to 0.3 for balanced smoothing and responsiveness.
+        show_speed (bool, optional): Also display current speed. Defaults to True.
+        speed_format (str, optional): Format for speed display. Can be "auto", "decimal", "binary".
+            Defaults to "auto".
+    """
+
+    # Only refresh twice a second to prevent jitter
+    max_refresh = 0.5
+
+    def __init__(
+        self,
+        compact: bool = False,
+        elapsed_when_finished: bool = False,
+        alpha: float = 0.3,
+        show_speed: bool = True,
+        speed_format: str = "auto",
+        table_column: Optional[Column] = None,
+    ):
+        self.compact = compact
+        self.elapsed_when_finished = elapsed_when_finished
+        self.alpha = max(0.01, min(1.0, alpha))
+        self.show_speed = show_speed
+        self.speed_format = speed_format
+        self._smoothed_speed: Dict[TaskID, Optional[float]] = {}
+        super().__init__(table_column=table_column or Column(no_wrap=True))
+
+    def _get_smoothed_speed(self, task: "Task") -> Optional[float]:
+        """Get smoothed speed estimate for a task."""
+        current_speed = task.speed
+        if current_speed is None:
+            return None
+
+        task_id = task.id
+        smoothed = self._smoothed_speed.get(task_id)
+        if smoothed is None:
+            smoothed = current_speed
+        else:
+            smoothed = self.alpha * current_speed + (1.0 - self.alpha) * smoothed
+        self._smoothed_speed[task_id] = smoothed
+        return smoothed
+
+    def _format_speed(self, speed: Optional[float]) -> str:
+        """Format speed for display."""
+        if speed is None:
+            return "?"
+        return filesize.decimal(int(speed)) + "/s"
+
+    def render(self, task: "Task") -> Text:
+        """Show smoothed time remaining with optional speed display."""
+        if task.finished:
+            if self.elapsed_when_finished:
+                task_time = task.finished_time
+                style = "progress.elapsed"
+            else:
+                return Text("✓", style="progress.remaining")
+        else:
+            style = "progress.remaining"
+
+        if task.total is None:
+            return Text("", style=style)
+
+        # Get smoothed speed estimate
+        smoothed_speed = self._get_smoothed_speed(task)
+
+        if smoothed_speed is None or smoothed_speed <= 0:
+            eta_text = "--:--" if self.compact else "-:--:--"
+        else:
+            remaining = task.remaining
+            if remaining is None:
+                eta_text = "--:--" if self.compact else "-:--:--"
+            else:
+                eta_seconds = int(remaining / smoothed_speed)
+                minutes, seconds = divmod(eta_seconds, 60)
+                hours, minutes = divmod(minutes, 60)
+
+                if self.compact and not hours:
+                    eta_text = f"{minutes:02d}:{seconds:02d}"
+                else:
+                    eta_text = f"{hours:d}:{minutes:02d}:{seconds:02d}"
+
+        if self.show_speed and not task.finished:
+            speed_text = self._format_speed(smoothed_speed)
+            return Text(f"{eta_text} ({speed_text})", style=style)
+        else:
+            return Text(eta_text, style=style)
+
+
 class FileSizeColumn(ProgressColumn):
     """Renders completed filesize."""
 
@@ -1139,6 +1236,126 @@ class Progress(JupyterMixin):
             BarColumn(),
             TaskProgressColumn(),
             TimeRemainingColumn(),
+        )
+
+    @classmethod
+    def get_column_from_string(cls, column_spec: str) -> ProgressColumn:
+        """Get a ProgressColumn from a string specification.
+
+        Supported specifications:
+        - "description": TextColumn for task description
+        - "bar": BarColumn for progress bar
+        - "percentage": TaskProgressColumn showing percentage
+        - "progress": TaskProgressColumn
+        - "remaining": TimeRemainingColumn
+        - "elapsed": TimeElapsedColumn
+        - "filesize": FileSizeColumn
+        - "total_filesize": TotalFileSizeColumn
+        - "download": DownloadColumn
+        - "transfer": TransferSpeedColumn
+        - "speed": TransferSpeedColumn
+        - "mofn": MofNCompleteColumn (e.g., "5/10")
+        - "spinner": SpinnerColumn
+        - "smooth_eta": SmoothTimeRemainingColumn with speed
+        - "smooth_remaining": Alias for "smooth_eta"
+
+        Args:
+            column_spec (str): Column specification string.
+
+        Returns:
+            ProgressColumn: A column instance.
+
+        Raises:
+            ValueError: If the column specification is not recognized.
+        """
+        column_map = {
+            "description": TextColumn("[progress.description]{task.description}"),
+            "bar": BarColumn(),
+            "percentage": TaskProgressColumn(),
+            "progress": TaskProgressColumn(),
+            "remaining": TimeRemainingColumn(),
+            "elapsed": TimeElapsedColumn(),
+            "filesize": FileSizeColumn(),
+            "total_filesize": TotalFileSizeColumn(),
+            "download": DownloadColumn(),
+            "transfer": TransferSpeedColumn(),
+            "speed": TransferSpeedColumn(),
+            "mofn": MofNCompleteColumn(),
+            "spinner": SpinnerColumn(),
+            "smooth_eta": SmoothTimeRemainingColumn(),
+            "smooth_remaining": SmoothTimeRemainingColumn(),
+        }
+        if column_spec not in column_map:
+            raise ValueError(
+                f"Unknown column specification: {column_spec!r}. "
+                f"Supported values: {', '.join(column_map.keys())}"
+            )
+        return column_map[column_spec]
+
+    @classmethod
+    def from_columns(
+        cls,
+        *column_specs: Union[str, ProgressColumn],
+        console: Optional[Console] = None,
+        auto_refresh: bool = True,
+        refresh_per_second: float = 10,
+        speed_estimate_period: float = 30.0,
+        transient: bool = False,
+        redirect_stdout: bool = True,
+        redirect_stderr: bool = True,
+        get_time: Optional[GetTimeCallable] = None,
+        disable: bool = False,
+        expand: bool = False,
+    ) -> "Progress":
+        """Create a Progress instance from column specifications.
+
+        This method provides an easier way to create Progress instances
+        using a combination of string specifications and ProgressColumn instances.
+
+        Example:
+            progress = Progress.from_columns(
+                "spinner",
+                "description",
+                "bar",
+                "percentage",
+                "smooth_eta",
+                "elapsed",
+            )
+
+        Args:
+            *column_specs: Column specifications as strings or ProgressColumn instances.
+            console (Console, optional): Optional Console instance. Defaults to None.
+            auto_refresh (bool, optional): Enable auto refresh. Defaults to True.
+            refresh_per_second (float, optional): Refresh rate. Defaults to 10.
+            speed_estimate_period (float, optional): Speed estimate window. Defaults to 30.
+            transient (bool, optional): Clear progress on exit. Defaults to False.
+            redirect_stdout (bool, optional): Redirect stdout. Defaults to True.
+            redirect_stderr (bool, optional): Redirect stderr. Defaults to True.
+            get_time (Callable, optional): Time function. Defaults to None.
+            disable (bool, optional): Disable display. Defaults to False.
+            expand (bool, optional): Expand to fit width. Defaults to False.
+
+        Returns:
+            Progress: A configured Progress instance.
+        """
+        columns: List[ProgressColumn] = []
+        for spec in column_specs:
+            if isinstance(spec, str):
+                columns.append(cls.get_column_from_string(spec))
+            else:
+                columns.append(spec)
+        return Progress(
+            *columns,
+            console=console,
+            auto_refresh=auto_refresh,
+            refresh_per_second=refresh_per_second,
+            speed_estimate_period=speed_estimate_period,
+            transient=transient,
+            redirect_stdout=redirect_stdout,
+            redirect_stderr=redirect_stderr,
+            get_time=get_time,
+            disable=disable,
+            expand=expand,
         )
 
     @property
