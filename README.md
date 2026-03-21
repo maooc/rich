@@ -275,6 +275,30 @@ The columns may be configured to show any details you want. Built-in columns inc
 
 To try this out yourself, see [examples/downloader.py](https://github.com/textualize/rich/blob/master/examples/downloader.py) which can download multiple URLs simultaneously while displaying progress.
 
+You can also create progress bars using a simple template string:
+
+```python
+from rich.progress import Progress
+
+progress = Progress.from_template(
+    "{spinner} {description} {bar} {percentage} ETA: {remaining}"
+)
+```
+
+Available placeholders: `{description}`, `{percentage}`, `{bar}`, `{elapsed}`, `{remaining}`, `{speed}`, `{spinner}`, `{download}`, `{filesize}`, `{total_filesize}`.
+
+For smoother ETA estimates, use `SmoothETAColumn`:
+
+```python
+from rich.progress import Progress, SmoothETAColumn, BarColumn, TextColumn
+
+progress = Progress(
+    TextColumn("[progress.description]{task.description}"),
+    BarColumn(),
+    SmoothETAColumn(show_speed=True),
+)
+```
+
 </details>
 
 <details>
@@ -373,6 +397,56 @@ console.print(markdown)
 This will produce output something like the following:
 
 ![markdown](https://github.com/textualize/rich/raw/master/imgs/markdown.png)
+
+Markdown rendering now supports footnotes and minimum width for narrow terminals:
+
+```python
+from rich.markdown import Markdown
+
+markdown = Markdown(
+    "Text with a footnote[^1].\n\n[^1]: Footnote content.",
+    min_width=40
+)
+```
+
+</details>
+
+<details>
+<summary>Themes</summary>
+
+Rich supports custom themes that can be loaded from JSON or YAML files, and themes can inherit from other themes.
+
+```python
+from rich.theme import Theme
+
+# Create a theme
+theme = Theme({"warning": "yellow", "error": "bold red"})
+
+# Export to JSON
+json_str = theme.to_json()
+
+# Load from JSON
+loaded_theme = Theme.from_json(json_str)
+
+# Save to file
+theme.save_json("my_theme.json")
+
+# Load from file
+theme = Theme.read_json("my_theme.json")
+```
+
+Theme inheritance allows you to create themes based on existing themes:
+
+```python
+from rich.theme import Theme
+
+# Base theme
+base_theme = Theme({"warning": "yellow", "error": "bold red"})
+
+# Derived theme that overrides some styles
+derived_theme = Theme({"warning": "magenta"}, base=base_theme)
+# derived_theme has both "warning" (magenta) and "error" (bold red)
+```
 
 </details>
 

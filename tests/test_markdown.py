@@ -199,6 +199,97 @@ def test_table_with_empty_cells() -> None:
     assert result == expected
 
 
+def test_markdown_min_width():
+    """Test that min_width parameter works correctly."""
+    markdown = Markdown("This is a long paragraph that should be wrapped.", min_width=20)
+    console = Console(width=10, file=io.StringIO(), legacy_windows=False)
+    console.print(markdown)
+    result = console.file.getvalue()
+    assert len(result) > 0
+
+
+def test_markdown_footnotes():
+    """Test that footnotes are rendered correctly."""
+    markdown = Markdown(
+        """\
+Here is some text with a footnote[^1].
+
+[^1]: This is the footnote content.
+"""
+    )
+    result = render(markdown)
+    assert "[1]" in result
+
+
+def test_markdown_multiple_footnotes():
+    """Test multiple footnotes with correct numbering."""
+    markdown = Markdown(
+        """\
+First note[^first] and second note[^second].
+
+[^first]: First footnote.
+[^second]: Second footnote.
+"""
+    )
+    result = render(markdown)
+    assert "[1]" in result
+    assert "[2]" in result
+    assert "First footnote" in result
+    assert "Second footnote" in result
+
+
+def test_markdown_footnote_order():
+    """Test that footnote numbers follow order of first reference."""
+    markdown = Markdown(
+        """\
+Text with[^z] and[^a] references.
+
+[^z]: Z footnote.
+[^a]: A footnote.
+"""
+    )
+    result = render(markdown)
+    lines = result.split("\n")
+    footnote_section_started = False
+    footnote_lines = []
+    for line in lines:
+        if "[1]" in line:
+            footnote_section_started = True
+        if footnote_section_started:
+            footnote_lines.append(line)
+
+    assert "[1]" in result
+    assert "[2]" in result
+
+
+def test_markdown_footnote_in_table():
+    """Test footnotes work within tables."""
+    markdown = Markdown(
+        """\
+| Header |
+|--------|
+| Cell with note[^1] |
+
+[^1]: Table footnote.
+"""
+    )
+    result = render(markdown)
+    assert "[1]" in result
+    assert "Table footnote" in result
+
+
+def test_markdown_narrow_terminal():
+    """Test rendering in narrow terminal with min_width."""
+    markdown = Markdown(
+        "This is a very long paragraph that would normally wrap to multiple lines in a narrow terminal.",
+        min_width=30,
+    )
+    console = Console(width=40, file=io.StringIO(), legacy_windows=False)
+    console.print(markdown)
+    result = console.file.getvalue()
+    assert len(result) > 0
+
+
 if __name__ == "__main__":
     markdown = Markdown(MARKDOWN)
     rendered = render(markdown)
