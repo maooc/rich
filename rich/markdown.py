@@ -247,19 +247,37 @@ class TableElement(MarkdownElement):
     def __rich_console__(
         self, console: Console, options: ConsoleOptions
     ) -> RenderResult:
+        # Calculate available width for the table
+        max_width = options.max_width
+
+        # Create table with GitHub-style borders and responsive features
         table = Table(
-            box=box.SIMPLE,
+            box=box.MARKDOWN if max_width >= 40 else box.SIMPLE_HEAD,
             pad_edge=False,
             style="markdown.table.border",
             show_edge=True,
             collapse_padding=True,
+            expand=max_width < 80,  # Expand to full width on narrow terminals
+            leading=1 if max_width < 60 else 0,
         )
 
         if self.header is not None and self.header.row is not None:
+            # Calculate column widths for responsive layout
+            num_columns = len(self.header.row.cells)
+            min_column_width = 8  # Minimum width per column
+            preferred_column_width = max(
+                min_column_width,
+                (max_width - (num_columns + 1)) // num_columns if num_columns > 0 else 20
+            )
+
             for column in self.header.row.cells:
                 heading = column.content.copy()
                 heading.stylize("markdown.table.header")
-                table.add_column(heading)
+                table.add_column(
+                    heading,
+                    width=preferred_column_width if max_width < 60 else None,
+                    no_wrap=max_width >= 80,  # Allow wrapping on narrow terminals
+                )
 
         if self.body is not None:
             for row in self.body.rows:

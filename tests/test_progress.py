@@ -17,6 +17,7 @@ from rich.progress import (
     MofNCompleteColumn,
     Progress,
     RenderableColumn,
+    SmoothTimeRemainingColumn,
     SpinnerColumn,
     Task,
     TaskID,
@@ -682,6 +683,206 @@ def test_task_progress_column_speed() -> None:
 
     speed_text = TaskProgressColumn.render_speed(8888888)
     assert speed_text.plain == "8.9×10⁶ it/s"
+
+
+def test_get_column_from_string():
+    """Test creating progress columns from string specifications."""
+    # Test valid column specifications
+    description_col = Progress.get_column_from_string("description")
+    assert isinstance(description_col, TextColumn)
+
+    bar_col = Progress.get_column_from_string("bar")
+    assert isinstance(bar_col, BarColumn)
+
+    percentage_col = Progress.get_column_from_string("percentage")
+    assert isinstance(percentage_col, TaskProgressColumn)
+
+    remaining_col = Progress.get_column_from_string("remaining")
+    assert isinstance(remaining_col, TimeRemainingColumn)
+
+    elapsed_col = Progress.get_column_from_string("elapsed")
+    assert isinstance(elapsed_col, TimeElapsedColumn)
+
+    filesize_col = Progress.get_column_from_string("filesize")
+    assert isinstance(filesize_col, FileSizeColumn)
+
+    download_col = Progress.get_column_from_string("download")
+    assert isinstance(download_col, DownloadColumn)
+
+    transfer_col = Progress.get_column_from_string("transfer")
+    assert isinstance(transfer_col, TransferSpeedColumn)
+
+    speed_col = Progress.get_column_from_string("speed")
+    assert isinstance(speed_col, TransferSpeedColumn)
+
+    mofn_col = Progress.get_column_from_string("mofn")
+    assert isinstance(mofn_col, MofNCompleteColumn)
+
+    spinner_col = Progress.get_column_from_string("spinner")
+    assert isinstance(spinner_col, SpinnerColumn)
+
+    # Test smooth ETA column
+    smooth_col = Progress.get_column_from_string("smooth_eta")
+    assert isinstance(smooth_col, SmoothTimeRemainingColumn)
+
+    smooth_col2 = Progress.get_column_from_string("smooth_remaining")
+    assert isinstance(smooth_col2, SmoothTimeRemainingColumn)
+
+    # Test invalid specification
+    with pytest.raises(ValueError):
+        Progress.get_column_from_string("invalid_column")
+
+
+def test_from_columns():
+    """Test creating Progress instance from column specifications."""
+    # Test with string specifications
+    progress = Progress.from_columns("description", "bar", "percentage", "remaining")
+    assert len(progress.columns) == 4
+    assert isinstance(progress.columns[0], TextColumn)
+    assert isinstance(progress.columns[1], BarColumn)
+
+    # Test with mixed string and column instances
+    progress2 = Progress.from_columns(
+        "spinner",
+        TextColumn("[bold]{task.description}"),
+        "bar",
+        "smooth_eta",
+    )
+    assert len(progress2.columns) == 4
+    assert isinstance(progress2.columns[0], SpinnerColumn)
+    assert isinstance(progress2.columns[1], TextColumn)
+    assert isinstance(progress2.columns[3], SmoothTimeRemainingColumn)
+
+    # Test with additional parameters
+    progress3 = Progress.from_columns(
+        "bar",
+        "description",
+        auto_refresh=False,
+        transient=True,
+    )
+    assert progress3.live.auto_refresh is False
+    assert progress3.live.transient is True
+
+
+def test_smooth_time_remaining_column():
+    """Test SmoothTimeRemainingColumn basic functionality."""
+    column = SmoothTimeRemainingColumn()
+    assert column.alpha == 0.3  # default value
+    assert column.show_speed is True
+    assert column.max_refresh == 0.5
+
+    # Test custom parameters
+    column2 = SmoothTimeRemainingColumn(
+        alpha=0.5,
+        show_speed=False,
+        compact=True,
+    )
+    assert column2.alpha == 0.5
+    assert column2.show_speed is False
+    assert column2.compact is True
+
+    # Test alpha clamping
+    column3 = SmoothTimeRemainingColumn(alpha=2.0)
+    assert column3.alpha == 1.0  # clamped to max
+
+    column4 = SmoothTimeRemainingColumn(alpha=0.001)
+    assert column4.alpha == 0.01  # clamped to min
+
+
+def test_smooth_speed_smoothing():
+    """Test that speed estimates are properly smoothed."""
+    column = SmoothTimeRemainingColumn(alpha=0.5)
+    task = Task(
+        TaskID(1),
+        "test",
+        100,
+        0,
+        _get_time=MockClock(time=0.0, auto=False),
+    )
+    task.start_time = 0.0
+
+    # Need at least two progress samples with different timestamps to calculate speed
+    task._progress.append(rich.progress.ProgressSample(0.0, 0.0))  # Initial state
+
+    # Simulate progress at varying speeds
+    for i in range(5):
+        task.completed = (i + 1) * 10
+        task._progress.append(rich.progress.ProgressSample(float(i + 1), 10.0))
+
+        # First call should initialize smoothed speed
+        smoothed = column._get_smoothed_speed(task)
+        assert smoothed is not None
+        assert smoothed > 0
+
+
+def test_smooth_time_remaining_render():
+    """Test rendering of SmoothTimeRemainingColumn."""
+    column = SmoothTimeRemainingColumn(show_speed=True)
+    mock_clock = MockClock(time=0.0, auto=False)
+
+    # Test with unfinished task
+    task = Task(
+        TaskID(1),
+        "test",
+        100,
+        50,
+        _get_time=mock_clock,
+    )
+    task.start_time = 0.0
+    task._progress.append(rich.progress.ProgressSample(0.0, 50.0))
+
+    result = column.render(task)
+    assert isinstance(result, Text)
+    # Should contain ETA and possibly speed
+    assert len(str(result)) > 0
+
+    # Test with finished task (show_speed should be ignored)
+    task2 = Task(
+        TaskID(2),
+        "test",
+        100,
+        100,
+        _get_time=mock_clock,
+    )
+    task2.start_time = 0.0
+    task2.finished_time = 5.0
+
+    result2 = column.render(task2)
+    assert isinstance(result2, Text)
+
+
+def test_smooth_time_remaining_without_speed():
+    """Test SmoothTimeRemainingColumn without speed display."""
+    column = SmoothTimeRemainingColumn(show_speed=False)
+    mock_clock = MockClock(time=0.0, auto=False)
+
+    task = Task(
+        TaskID(1),
+        "test",
+        100,
+        50,
+        _get_time=mock_clock,
+    )
+    task.start_time = 0.0
+    task._progress.append(rich.progress.ProgressSample(0.0, 50.0))
+
+    result = column.render(task)
+    assert isinstance(result, Text)
+    # Should just be ETA without speed
+    result_str = str(result)
+    assert "(" not in result_str  # No speed indicator
+
+
+def test_smooth_time_remaining_speed_format():
+    """Test speed formatting."""
+    column = SmoothTimeRemainingColumn(speed_format="decimal")
+    formatted = column._format_speed(1500)
+    assert "kB/s" in formatted or "KB/s" in formatted  # Accept either case
+    assert "1.5" in formatted
+
+    # Test formatting different speeds
+    assert "bytes" in column._format_speed(500) or "B" in column._format_speed(500)
+    assert "MB/s" in column._format_speed(2000000)
 
 
 if __name__ == "__main__":
