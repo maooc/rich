@@ -670,7 +670,7 @@ def test_wrap_file_task_total() -> None:
         os.remove(filename)
 
 
-def test_task_progress_column_speed() -> None:
+def test_task_progress_column_speed():
     speed_text = TaskProgressColumn.render_speed(None)
     assert speed_text.plain == ""
 
@@ -682,6 +682,108 @@ def test_task_progress_column_speed() -> None:
 
     speed_text = TaskProgressColumn.render_speed(8888888)
     assert speed_text.plain == "8.9×10⁶ it/s"
+
+
+# Tests for new template parsing and smooth ETA/speed columns
+
+
+def test_parse_template():
+    """Test parsing template strings into columns."""
+    from rich.progress import (
+        BarColumn,
+        DownloadColumn,
+        FileSizeColumn,
+        MofNCompleteColumn,
+        SmoothETAColumn,
+        SmoothSpeedColumn,
+        SpinnerColumn,
+        TaskProgressColumn,
+        TextColumn,
+        TimeElapsedColumn,
+        TimeRemainingColumn,
+        TransferSpeedColumn,
+    )
+
+    # Test basic template
+    columns = Progress.parse_template("{desc} {bar} {percent} {eta}")
+    assert len(columns) == 4
+    assert isinstance(columns[0], TextColumn)
+    assert isinstance(columns[1], BarColumn)
+    assert isinstance(columns[2], TaskProgressColumn)
+    assert isinstance(columns[3], TimeRemainingColumn)
+
+    # Test template with all placeholders
+    columns = Progress.parse_template(
+        "{spinner} {desc} {bar} {percent} {size} {total} {download} {mofn} {eta} {elapsed} {speed}"
+    )
+    assert isinstance(columns[0], SpinnerColumn)
+    assert isinstance(columns[2], BarColumn)
+    assert isinstance(columns[4], FileSizeColumn)
+    assert isinstance(columns[5], TotalFileSizeColumn)
+    assert isinstance(columns[6], DownloadColumn)
+    assert isinstance(columns[7], MofNCompleteColumn)
+    assert isinstance(columns[9], TimeElapsedColumn)
+    assert isinstance(columns[10], TransferSpeedColumn)
+
+    # Test smooth columns
+    columns = Progress.parse_template("{bar} {smooth_eta} {smooth_speed}")
+    assert isinstance(columns[1], SmoothETAColumn)
+    assert isinstance(columns[2], SmoothSpeedColumn)
+
+    # Test literal text
+    columns = Progress.parse_template("{desc} Processing {bar} {percent}")
+    assert isinstance(columns[0], TextColumn)
+    assert isinstance(columns[1], TextColumn)
+    assert columns[1].text_format.strip() == "Processing"
+
+
+def test_from_template():
+    """Test creating Progress from template."""
+    console = Console(
+        file=io.StringIO(),
+        force_terminal=True,
+        width=60,
+        color_system="truecolor",
+        legacy_windows=False,
+        _environ={},
+    )
+
+    progress = Progress.from_template("{desc} {bar} {percent} {eta}", console=console)
+    assert len(progress.columns) == 4
+
+    task_id = progress.add_task("Test", total=100)
+    with progress:
+        progress.advance(task_id, 50)
+
+    result = console.file.getvalue()
+    assert "Test" in result
+    assert "%" in result
+
+
+def test_smooth_eta_column():
+    """Test SmoothETAColumn rendering."""
+    from rich.progress import SmoothETAColumn
+
+    column = SmoothETAColumn()
+    task = Task(1, "test", 100, 50, _get_time=lambda: 1.0)
+    task.start_time = 0.0
+
+    # Should render without error
+    text = column.render(task)
+    assert isinstance(text, Text)
+
+
+def test_smooth_speed_column():
+    """Test SmoothSpeedColumn rendering."""
+    from rich.progress import SmoothSpeedColumn
+
+    column = SmoothSpeedColumn()
+    task = Task(1, "test", 100, 50, _get_time=lambda: 1.0)
+    task.start_time = 0.0
+
+    # Should render without error
+    text = column.render(task)
+    assert isinstance(text, Text)
 
 
 if __name__ == "__main__":

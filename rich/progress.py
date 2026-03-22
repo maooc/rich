@@ -923,6 +923,141 @@ class TransferSpeedColumn(ProgressColumn):
         return Text(f"{data_speed}/s", style="progress.data.speed")
 
 
+class SmoothETAColumn(ProgressColumn):
+    """Renders estimated time remaining with smoothing to reduce jitter.
+
+    This column uses an exponential moving average to smooth the speed estimate,
+    resulting in more stable ETA predictions that don't fluctuate as wildly
+    when processing speed varies.
+
+    Args:
+        smoothing_factor (float, optional): Factor for exponential moving average
+            (0.0 to 1.0). Higher values give more weight to recent samples.
+            Defaults to 0.3.
+        compact (bool, optional): Render MM:SS when time remaining is less than an hour.
+            Defaults to False.
+        elapsed_when_finished (bool, optional): Render time elapsed when the task is finished.
+            Defaults to False.
+        table_column (Optional[Column], optional): Table Column to use. Defaults to None.
+    """
+
+    # Only refresh twice a second to prevent jitter
+    max_refresh = 0.5
+
+    def __init__(
+        self,
+        smoothing_factor: float = 0.3,
+        compact: bool = False,
+        elapsed_when_finished: bool = False,
+        table_column: Optional[Column] = None,
+    ):
+        self.smoothing_factor = max(0.0, min(1.0, smoothing_factor))
+        self.compact = compact
+        self.elapsed_when_finished = elapsed_when_finished
+        self._smoothed_speed: Optional[float] = None
+        super().__init__(table_column=table_column)
+
+    def render(self, task: "Task") -> Text:
+        """Show smoothed time remaining."""
+        if self.elapsed_when_finished and task.finished:
+            task_time = task.finished_time
+            style = "progress.elapsed"
+        else:
+            task_time = self._get_smoothed_time_remaining(task)
+            style = "progress.remaining"
+
+        if task.total is None:
+            return Text("", style=style)
+
+        if task_time is None:
+            return Text("--:--" if self.compact else "-:--:--", style=style)
+
+        # Based on https://github.com/tqdm/tqdm/blob/master/tqdm/std.py
+        minutes, seconds = divmod(int(task_time), 60)
+        hours, minutes = divmod(minutes, 60)
+
+        if self.compact and not hours:
+            formatted = f"{minutes:02d}:{seconds:02d}"
+        else:
+            formatted = f"{hours:d}:{minutes:02d}:{seconds:02d}"
+
+        return Text(formatted, style=style)
+
+    def _get_smoothed_time_remaining(self, task: "Task") -> Optional[float]:
+        """Calculate smoothed time remaining using exponential moving average."""
+        if task.finished:
+            return 0.0
+
+        speed = task.speed
+        if speed is None:
+            return None
+
+        # Update smoothed speed using exponential moving average
+        if self._smoothed_speed is None:
+            self._smoothed_speed = speed
+        else:
+            self._smoothed_speed = (
+                self.smoothing_factor * speed
+                + (1 - self.smoothing_factor) * self._smoothed_speed
+            )
+
+        if not self._smoothed_speed:
+            return None
+
+        remaining = task.remaining
+        if remaining is None:
+            return None
+
+        from math import ceil
+
+        estimate = ceil(remaining / self._smoothed_speed)
+        return estimate
+
+
+class SmoothSpeedColumn(ProgressColumn):
+    """Renders human readable transfer speed with smoothing.
+
+    This column uses an exponential moving average to smooth the speed display,
+    reducing jitter in the reported speed.
+
+    Args:
+        smoothing_factor (float, optional): Factor for exponential moving average
+            (0.0 to 1.0). Higher values give more weight to recent samples.
+            Defaults to 0.3.
+        table_column (Optional[Column], optional): Table Column to use. Defaults to None.
+    """
+
+    # Only refresh twice a second to prevent jitter
+    max_refresh = 0.5
+
+    def __init__(
+        self,
+        smoothing_factor: float = 0.3,
+        table_column: Optional[Column] = None,
+    ):
+        self.smoothing_factor = max(0.0, min(1.0, smoothing_factor))
+        self._smoothed_speed: Optional[float] = None
+        super().__init__(table_column=table_column)
+
+    def render(self, task: "Task") -> Text:
+        """Show smoothed data transfer speed."""
+        speed = task.finished_speed or task.speed
+        if speed is None:
+            return Text("?", style="progress.data.speed")
+
+        # Update smoothed speed using exponential moving average
+        if self._smoothed_speed is None:
+            self._smoothed_speed = speed
+        else:
+            self._smoothed_speed = (
+                self.smoothing_factor * speed
+                + (1 - self.smoothing_factor) * self._smoothed_speed
+            )
+
+        data_speed = filesize.decimal(int(self._smoothed_speed))
+        return Text(f"{data_speed}/s", style="progress.data.speed")
+
+
 class ProgressSample(NamedTuple):
     """Sample of progress for a given time."""
 
@@ -1139,6 +1274,155 @@ class Progress(JupyterMixin):
             BarColumn(),
             TaskProgressColumn(),
             TimeRemainingColumn(),
+        )
+
+    @classmethod
+    def parse_template(cls, template: str) -> Tuple[ProgressColumn, ...]:
+        """Parse a template string to create progress columns.
+
+        Template syntax uses placeholders enclosed in curly braces:
+        - {desc} or {description}: Text column showing task description
+        - {bar}: Progress bar column
+        - {percent} or {percentage}: Percentage completion column
+        - {eta}: Time remaining column
+        - {elapsed}: Time elapsed column
+        - {speed}: Transfer speed column
+        - {smooth_speed}: Smoothed transfer speed column
+        - {smooth_eta}: Smoothed ETA column
+        - {size}: File size column (completed)
+        - {total}: Total file size column
+        - {download}: Download progress column (size/size total)
+        - {mofn}: M of N complete column
+        - {spinner}: Spinner animation column
+        - Any other text: Rendered as literal text column
+
+        Example:
+            >>> Progress.parse_template("{desc} {bar} {percent} {eta}")
+            (TextColumn(...), BarColumn(...), TaskProgressColumn(...), TimeRemainingColumn(...))
+
+            >>> Progress.parse_template("{spinner} Processing {bar} {percent}")
+            (SpinnerColumn(...), TextColumn(...), BarColumn(...), TaskProgressColumn(...))
+
+        Args:
+            template (str): A template string defining the progress display layout.
+
+        Returns:
+            Tuple[ProgressColumn, ...]: A tuple of ProgressColumn instances.
+        """
+        import re
+
+        columns: List[ProgressColumn] = []
+        # Pattern to match placeholders or literal text
+        pattern = r'\{([^}]+)\}|([^\{]+)'
+
+        for match in re.finditer(pattern, template):
+            placeholder, literal = match.groups()
+
+            if placeholder:
+                placeholder_lower = placeholder.lower()
+                if placeholder_lower in ('desc', 'description'):
+                    columns.append(TextColumn("[progress.description]{task.description}"))
+                elif placeholder_lower == 'bar':
+                    columns.append(BarColumn())
+                elif placeholder_lower in ('percent', 'percentage'):
+                    columns.append(TaskProgressColumn())
+                elif placeholder_lower == 'eta':
+                    columns.append(TimeRemainingColumn())
+                elif placeholder_lower == 'smooth_eta':
+                    columns.append(SmoothETAColumn())
+                elif placeholder_lower == 'elapsed':
+                    columns.append(TimeElapsedColumn())
+                elif placeholder_lower == 'speed':
+                    columns.append(TransferSpeedColumn())
+                elif placeholder_lower == 'smooth_speed':
+                    columns.append(SmoothSpeedColumn())
+                elif placeholder_lower == 'size':
+                    columns.append(FileSizeColumn())
+                elif placeholder_lower == 'total':
+                    columns.append(TotalFileSizeColumn())
+                elif placeholder_lower == 'download':
+                    columns.append(DownloadColumn())
+                elif placeholder_lower == 'mofn':
+                    columns.append(MofNCompleteColumn())
+                elif placeholder_lower == 'spinner':
+                    columns.append(SpinnerColumn())
+                else:
+                    # Unknown placeholder, treat as text
+                    columns.append(TextColumn(f"[{placeholder}]"))
+            elif literal and literal.strip():
+                # Literal text (strip leading/trailing whitespace from individual segments)
+                columns.append(TextColumn(literal.rstrip()))
+
+        return tuple(columns)
+
+    @classmethod
+    def from_template(
+        cls,
+        template: str,
+        console: Optional[Console] = None,
+        auto_refresh: bool = True,
+        refresh_per_second: float = 10,
+        speed_estimate_period: float = 30.0,
+        transient: bool = False,
+        redirect_stdout: bool = True,
+        redirect_stderr: bool = True,
+        get_time: Optional[GetTimeCallable] = None,
+        disable: bool = False,
+        expand: bool = False,
+    ) -> "Progress":
+        """Create a Progress instance from a template string.
+
+        This is a convenience method that parses a template string and creates
+        a Progress instance with the appropriate columns.
+
+        Template syntax uses placeholders enclosed in curly braces:
+        - {desc}: Task description
+        - {bar}: Progress bar
+        - {percent}: Percentage completion
+        - {eta}: Time remaining
+        - {elapsed}: Time elapsed
+        - {speed}: Transfer speed
+        - {smooth_speed}: Smoothed transfer speed
+        - {smooth_eta}: Smoothed ETA
+        - {size}: File size completed
+        - {total}: Total file size
+        - {download}: Download progress (size/size total)
+        - {mofn}: M of N complete
+        - {spinner}: Spinner animation
+
+        Example:
+            >>> progress = Progress.from_template("{desc} {bar} {percent} {eta}")
+            >>> progress = Progress.from_template("{spinner} {desc} {bar} {percent} {smooth_eta}")
+
+        Args:
+            template (str): A template string defining the progress display layout.
+            console (Console, optional): Optional Console instance.
+            auto_refresh (bool, optional): Enable auto refresh. Defaults to True.
+            refresh_per_second (float, optional): Refresh rate per second. Defaults to 10.
+            speed_estimate_period (float, optional): Speed estimate period. Defaults to 30.0.
+            transient (bool, optional): Clear progress on exit. Defaults to False.
+            redirect_stdout (bool, optional): Redirect stdout. Defaults to True.
+            redirect_stderr (bool, optional): Redirect stderr. Defaults to True.
+            get_time (Callable, optional): Get time callable. Defaults to None.
+            disable (bool, optional): Disable progress display. Defaults to False.
+            expand (bool, optional): Expand tasks table. Defaults to False.
+
+        Returns:
+            Progress: A new Progress instance with columns from the template.
+        """
+        columns = cls.parse_template(template)
+        return cls(
+            *columns,
+            console=console,
+            auto_refresh=auto_refresh,
+            refresh_per_second=refresh_per_second,
+            speed_estimate_period=speed_estimate_period,
+            transient=transient,
+            redirect_stdout=redirect_stdout,
+            redirect_stderr=redirect_stderr,
+            get_time=get_time,
+            disable=disable,
+            expand=expand,
         )
 
     @property

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import sys
 from dataclasses import dataclass
 from typing import ClassVar, Iterable, get_args
@@ -247,26 +248,98 @@ class TableElement(MarkdownElement):
     def __rich_console__(
         self, console: Console, options: ConsoleOptions
     ) -> RenderResult:
-        table = Table(
-            box=box.SIMPLE,
-            pad_edge=False,
-            style="markdown.table.border",
-            show_edge=True,
-            collapse_padding=True,
-        )
+        from rich.text import Text as RichText
+
+        # Get table content first to calculate optimal width
+        headers: list[RichText] = []
+        rows: list[list[RichText]] = []
 
         if self.header is not None and self.header.row is not None:
             for column in self.header.row.cells:
                 heading = column.content.copy()
                 heading.stylize("markdown.table.header")
-                table.add_column(heading)
+                headers.append(heading)
 
         if self.body is not None:
             for row in self.body.rows:
-                row_content = [element.content for element in row.cells]
-                table.add_row(*row_content)
+                row_content = [element.content.copy() for element in row.cells]
+                rows.append(row_content)
 
-        yield table
+        # Calculate minimum required width
+        num_columns = max(len(headers), max((len(r) for r in rows), default=0))
+        if num_columns == 0:
+            return
+
+        # Check if we need to adapt to narrow terminal
+        available_width = options.max_width
+        min_required_width = num_columns * 3  # At least 3 chars per column
+
+        # Check if markdown instance has narrow terminal settings
+        wrap_tables = getattr(console, "_markdown_wrap_tables", False)
+        min_table_width = getattr(console, "_markdown_min_table_width", 40)
+
+        if wrap_tables and available_width < max(min_table_width, min_required_width):
+            # Render as compact list for narrow terminals
+            yield from self._render_compact(console, options, headers, rows)
+        else:
+            # Render as normal table
+            table = Table(
+                box=box.SIMPLE,
+                pad_edge=False,
+                style="markdown.table.border",
+                show_edge=True,
+                collapse_padding=True,
+                width=min(available_width, options.max_width) if wrap_tables else None,
+            )
+
+            for header in headers:
+                table.add_column(header)
+
+            for row in rows:
+                # Ensure row has same number of cells as headers
+                while len(row) < len(headers):
+                    row.append(RichText(""))
+                table.add_row(*row[: len(headers)])
+
+            yield table
+
+    def _render_compact(
+        self,
+        console: Console,
+        options: ConsoleOptions,
+        headers: list,
+        rows: list,
+    ) -> RenderResult:
+        """Render table in compact format for narrow terminals."""
+        from rich.text import Text as RichText
+
+        # Use a compact representation: each row as "key: value" pairs
+        yield RichText("─" * min(options.max_width - 1, 40), style="markdown.table.border")
+
+        for row_idx, row in enumerate(rows):
+            for col_idx, (header, cell) in enumerate(zip(headers, row)):
+                if col_idx == 0:
+                    prefix = f"  {row_idx + 1}. " if len(rows) > 1 else "  "
+                else:
+                    prefix = "      "
+
+                header_str = header.plain.strip() if hasattr(header, "plain") else str(header)
+                cell_str = cell.plain.strip() if hasattr(cell, "plain") else str(cell)
+
+                # Truncate if too long
+                max_len = max(options.max_width - len(prefix) - len(header_str) - 4, 10)
+                if len(cell_str) > max_len:
+                    cell_str = cell_str[: max_len - 3] + "..."
+
+                line = RichText(prefix)
+                line.append(f"{header_str}: ", style="markdown.table.header")
+                line.append(cell_str)
+                yield line
+
+            if row_idx < len(rows) - 1:
+                yield RichText("")
+
+        yield RichText("─" * min(options.max_width - 1, 40), style="markdown.table.border")
 
 
 class TableHeaderElement(MarkdownElement):
@@ -522,6 +595,10 @@ class Markdown(JupyterMixin):
             enabled. Defaults to None.
         inline_code_theme: (Optional[str], optional): Pygments theme for inline code
             highlighting, or None for no highlighting. Defaults to None.
+        min_table_width (int, optional): Minimum width for rendering tables.
+            Tables will be wrapped if terminal is narrower than this. Defaults to 40.
+        wrap_tables (bool, optional): Whether to wrap tables to fit narrow terminals.
+            Defaults to False for backward compatibility.
     """
 
     elements: ClassVar[dict[str, type[MarkdownElement]]] = {
@@ -554,16 +631,52 @@ class Markdown(JupyterMixin):
         hyperlinks: bool = True,
         inline_code_lexer: str | None = None,
         inline_code_theme: str | None = None,
+        min_table_width: int = 40,
+        wrap_tables: bool = False,
     ) -> None:
         parser = MarkdownIt().enable("strikethrough").enable("table")
         self.markup = markup
-        self.parsed = parser.parse(markup)
+        # Pre-process footnotes to convert them to a format we can render
+        self.footnotes: dict[str, str] = {}
+        processed_markup = self._process_footnotes(markup)
+        self.parsed = parser.parse(processed_markup)
         self.code_theme = code_theme
         self.justify: JustifyMethod | None = justify
         self.style = style
         self.hyperlinks = hyperlinks
         self.inline_code_lexer = inline_code_lexer
         self.inline_code_theme = inline_code_theme or code_theme
+        self.min_table_width = min_table_width
+        self.wrap_tables = wrap_tables
+
+    _footnote_def_pattern = re.compile(r"^\[(\^[^\]]+)\]:\s*(.+)$", re.MULTILINE)
+    _footnote_ref_pattern = re.compile(r"\[(\^[^\]]+)\](?!:)")
+
+    def _process_footnotes(self, markup: str) -> str:
+        """Process GitHub-style footnotes in the markup.
+
+        Extracts footnote definitions and converts references to a special format
+        that will be rendered as superscript.
+        """
+        # Extract footnote definitions
+        for match in self._footnote_def_pattern.finditer(markup):
+            footnote_id = match.group(1)
+            content = match.group(2).strip()
+            self.footnotes[footnote_id] = content
+
+        # Remove footnote definitions from markup
+        result = self._footnote_def_pattern.sub("", markup)
+
+        # Convert footnote references to a special marker that we can identify during rendering
+        def replace_ref(match: re.Match) -> str:
+            footnote_id = match.group(1)
+            if footnote_id in self.footnotes:
+                # Use a special Unicode marker that won't conflict with normal text
+                return f"\uFFF9{footnote_id}\uFFFA"
+            return match.group(0)
+
+        result = self._footnote_ref_pattern.sub(replace_ref, result)
+        return result
 
     def _flatten_tokens(self, tokens: Iterable[Token]) -> Iterable[Token]:
         """Flattens the token stream."""
@@ -581,6 +694,11 @@ class Markdown(JupyterMixin):
         """Render markdown to the console."""
         style = console.get_style(self.style, default="none")
         options = options.update(height=None)
+
+        # Store table rendering settings on console for access by TableElement
+        console._markdown_wrap_tables = self.wrap_tables  # type: ignore
+        console._markdown_min_table_width = self.min_table_width  # type: ignore
+
         context = MarkdownContext(
             console,
             options,
@@ -602,7 +720,24 @@ class Markdown(JupyterMixin):
             self_closing = token.nesting == 0
 
             if node_type == "text":
-                context.on_text(token.content, node_type)
+                # Process footnote references in text
+                text_content = token.content
+                if self.footnotes and "\uFFF9" in text_content:
+                    # Split by footnote markers and render each part
+                    parts = re.split(r"\uFFF9([^\uFFFA]+)\uFFFA", text_content)
+                    for i, part in enumerate(parts):
+                        if i % 2 == 0:
+                            # Regular text
+                            if part:
+                                context.on_text(part, node_type)
+                        else:
+                            # Footnote reference - render as superscript-style
+                            footnote_style = console.get_style("markdown.footnote", default="none")
+                            context.enter_style(footnote_style)
+                            context.on_text(f"[{part}]", node_type)
+                            context.leave_style()
+                else:
+                    context.on_text(text_content, node_type)
             elif node_type == "hardbreak":
                 context.on_text("\n", node_type)
             elif node_type == "softbreak":
@@ -693,6 +828,16 @@ class Markdown(JupyterMixin):
                 if exiting or self_closing:
                     element.on_leave(context)
                     new_line = element.new_line
+
+        # Render footnotes at the end if any exist
+        if self.footnotes:
+            yield Segment.line()
+            yield Rule(style=console.get_style("markdown.hr", default="none"), characters="-")
+            for footnote_id, content in self.footnotes.items():
+                footnote_text = Text(f"[{footnote_id}] ", style="markdown.footnote.label")
+                footnote_text.append(content, style="markdown.footnote")
+                yield footnote_text
+                yield Segment.line()
 
 
 if __name__ == "__main__":  # pragma: no cover
